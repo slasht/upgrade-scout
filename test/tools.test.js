@@ -104,3 +104,10 @@ test("get_release_notes adds breaking_prs and a hint for short notes", async () 
   assert.deepEqual(result.breaking_prs, [5]);
   assert.match(result.hint, /CHANGELOG/);
 });
+
+test("with tagFix off, a wrong tag spelling fails as not_found (the first version)", async () => {
+  const fetchImpl = fakeGitHub({ "/repos/a/b/git/ref/tags/v5.0.0": {}, "/repos/a/b/compare/4.0.0...v5.0.0": compareBody([]) });
+  const tools = makeTools(githubClient({ fetchImpl }), { tagFix: false });
+  await assert.rejects(tools.compare_versions({ repo: "a/b", base: "4.0.0", head: "5.0.0" }), (e) => e.errorType === "not_found");
+  assert.equal(fetchImpl.calls.length, 1);
+});

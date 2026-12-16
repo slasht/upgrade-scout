@@ -43,7 +43,8 @@ export async function resolveTag(gh, repo, tag) {
 }
 
 /** Run fn(tag...) and, on a 404, again with each tag resolved to the spelling the repo uses. */
-async function withTags(gh, repo, tags, fn) {
+async function withTags(gh, repo, tags, fn, tagFix = true) {
+  if (!tagFix) return { ...(await fn(...tags)), tagFixes: [] };
   try {
     return { ...(await fn(...tags)), tagFixes: [] };
   } catch (error) {
@@ -213,7 +214,7 @@ export const TOOL_DEFINITIONS = [
  * :param gh: A githubClient.
  * :return: {name: async (args) -> {result, meta}}.
  */
-export function makeTools(gh, { compareMode = "summary" } = {}) {
+export function makeTools(gh, { compareMode = "summary", tagFix = true } = {}) {
   return {
     async list_releases({ repo }) {
       const r = repoPath(repo);
@@ -225,7 +226,7 @@ export function makeTools(gh, { compareMode = "summary" } = {}) {
     async compare_versions({ repo, base, head }) {
       const r = repoPath(repo);
       if (!base || !head) throw toolError("compare_versions needs base and head tags.", "bad_arguments");
-      const { data, meta, tagFixes } = await withTags(gh, r, [base, head], (b, h) => gh.get(`/repos/${r}/compare/${enc(b)}...${enc(h)}`));
+      const { data, meta, tagFixes } = await withTags(gh, r, [base, head], (b, h) => gh.get(`/repos/${r}/compare/${enc(b)}...${enc(h)}`), tagFix);
       if (compareMode === "summary") return { result: summarizeCompare(data), meta: { ...meta, tagFixes } };
       // "raw": every commit and file as GitHub returns them (the first version; kept to compare).
       const commits = (data.commits || []).map((c) => {
@@ -241,7 +242,7 @@ export function makeTools(gh, { compareMode = "summary" } = {}) {
 
     async get_release_notes({ repo, tag }) {
       const r = repoPath(repo);
-      const { data, meta, tagFixes } = await withTags(gh, r, [tag], (t) => gh.get(`/repos/${r}/releases/tags/${enc(t)}`));
+      const { data, meta, tagFixes } = await withTags(gh, r, [tag], (t) => gh.get(`/repos/${r}/releases/tags/${enc(t)}`), tagFix);
       const body = data.body || "";
       const risky = riskyInNotes(body);
       const result = {

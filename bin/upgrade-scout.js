@@ -10,6 +10,7 @@
 //   --max-tool-chars <n>  clip each tool result to n characters (0 = no clip)
 //   --max-input-tokens <n> token budget: past it, the agent must write the note (0 = none)
 //   --compare raw         send the whole compare view (the first version) instead of a summary
+//   --no-tag-fix          do not retry "5.0.0" as "v5.0.0" (the first version; kept to compare)
 //   --save <file>         write the note, totals and span tree as JSON
 //
 // Environment (all optional): SENTRY_DSN, GITHUB_TOKEN, UPGRADE_SCOUT_MODEL_URL.

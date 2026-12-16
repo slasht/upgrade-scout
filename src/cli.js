@@ -6,7 +6,7 @@ import { modelClient, DEFAULT_MODEL, DEFAULT_MODEL_URL } from "./model.js";
 import { makeTools } from "./tools.js";
 import { Recorder, setConversation, withSpan } from "./tracing.js";
 
-const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--max-input-tokens n] [--compare summary|raw] [--save file]";
+const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--max-input-tokens n] [--compare summary|raw] [--no-tag-fix] [--save file]";
 
 /**
  * Parse the CLI arguments.
@@ -16,7 +16,7 @@ const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--
  */
 export function parseArgs(argv) {
   const positional = [];
-  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, maxInputTokens: 40000, save: "", compare: "summary" };
+  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, maxInputTokens: 40000, save: "", compare: "summary", tagFix: true };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -27,6 +27,7 @@ export function parseArgs(argv) {
     else if (a === "--max-input-tokens") options.maxInputTokens = Number(next());
     else if (a === "--save") options.save = next();
     else if (a === "--compare") options.compare = next();
+    else if (a === "--no-tag-fix") options.tagFix = false;
     else if (a === "-h" || a === "--help") return { error: USAGE };
     else if (a.startsWith("--")) return { error: `Unknown option ${a}\n${USAGE}` };
     else positional.push(a);
@@ -52,7 +53,7 @@ export async function runScout(options, deps = {}) {
   const env = deps.env || {};
   const recorder = new Recorder();
   const gh = githubClient({ token: env.GITHUB_TOKEN || "", fetchImpl: deps.fetchImpl || fetch });
-  const tools = deps.tools || makeTools(gh, { compareMode: options.compare });
+  const tools = deps.tools || makeTools(gh, { compareMode: options.compare, tagFix: options.tagFix });
   const model = deps.model || modelClient({ url: env.UPGRADE_SCOUT_MODEL_URL || DEFAULT_MODEL_URL, model: options.model, fetchImpl: deps.fetchImpl || fetch });
   if (deps.conversationId) setConversation(deps.conversationId);
   const started = Date.now();
@@ -69,6 +70,7 @@ export async function runScout(options, deps = {}) {
       "upgrade_scout.max_steps": options.maxSteps,
       "upgrade_scout.max_tool_chars": options.maxToolChars,
       "upgrade_scout.compare_mode": options.compare,
+      "upgrade_scout.tag_fix": options.tagFix,
       "upgrade_scout.max_input_tokens": options.maxInputTokens,
     },
   }, async (span) => {
