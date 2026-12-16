@@ -43,6 +43,26 @@ export function citedPrs(note) {
 }
 
 /**
+ * The PR numbers the tools actually returned: commit PR lists, PRs read, and #N in release
+ * notes or files. A cited PR outside this set has no source in the run.
+ *
+ * :param messages: The conversation, with tool messages.
+ * :return: A Set of numbers.
+ */
+export function prsSeen(messages) {
+  const seen = new Set();
+  for (const m of messages) {
+    if (m.role !== "tool") continue;
+    const text = String(m.content || "");
+    for (const x of text.matchAll(/#(\d{1,6})\b/g)) seen.add(Number(x[1]));
+    for (const x of text.matchAll(/"prs":\[([\d,]*)\]/g)) x[1].split(",").filter(Boolean).forEach((n) => seen.add(Number(n)));
+    for (const x of text.matchAll(/"number":(\d+)/g)) seen.add(Number(x[1]));
+    for (const x of text.matchAll(/\/pull\/(\d+)/g)) seen.add(Number(x[1]));
+  }
+  return seen;
+}
+
+/**
  * Run the agent once.
  *
  * :param input: {repo, from, to}.
@@ -96,8 +116,12 @@ export async function runAgent(input, deps) {
       }
     }
     const cited = citedPrs(note);
+    const seen = prsSeen(messages);
+    const unsupported = cited.filter((n) => !seen.has(n));
     agentSpan.set({
       "upgrade_scout.cited_prs": cited.length,
+      "upgrade_scout.unsupported_prs": unsupported.length,
+      "upgrade_scout.unsupported_pr_list": unsupported.length ? unsupported.map((n) => `#${n}`).join(", ") : null,
       "gen_ai.usage.input_tokens": totals.input_tokens,
       "gen_ai.usage.output_tokens": totals.output_tokens,
       "gen_ai.usage.total_tokens": totals.input_tokens + totals.output_tokens,
@@ -107,7 +131,7 @@ export async function runAgent(input, deps) {
       "gen_ai.output.messages": [{ role: "assistant", parts: [{ type: "text", content: note }] }],
     });
     if (stopped !== "done") agentSpan.fail("max_steps", "The agent ran out of steps before writing a note.");
-    return { note, stopped, usage: totals, toolCalls, modelCalls, messages, citedPrs: cited };
+    return { note, stopped, usage: totals, toolCalls, modelCalls, messages, citedPrs: cited, unsupportedPrs: unsupported };
   });
 }
 
