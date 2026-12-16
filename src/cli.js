@@ -6,7 +6,7 @@ import { modelClient, DEFAULT_MODEL, DEFAULT_MODEL_URL } from "./model.js";
 import { makeTools } from "./tools.js";
 import { Recorder, setConversation, withSpan } from "./tracing.js";
 
-const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--compare summary|raw] [--save file]";
+const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--max-input-tokens n] [--compare summary|raw] [--save file]";
 
 /**
  * Parse the CLI arguments.
@@ -16,7 +16,7 @@ const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--
  */
 export function parseArgs(argv) {
   const positional = [];
-  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, save: "", compare: "summary" };
+  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, maxInputTokens: 40000, save: "", compare: "summary" };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -24,6 +24,7 @@ export function parseArgs(argv) {
     else if (a === "--model") options.model = next();
     else if (a === "--max-steps") options.maxSteps = Number(next());
     else if (a === "--max-tool-chars") options.maxToolChars = Number(next());
+    else if (a === "--max-input-tokens") options.maxInputTokens = Number(next());
     else if (a === "--save") options.save = next();
     else if (a === "--compare") options.compare = next();
     else if (a === "-h" || a === "--help") return { error: USAGE };
@@ -34,7 +35,7 @@ export function parseArgs(argv) {
   if (!["summary", "raw"].includes(options.compare)) return { error: "--compare must be summary or raw." };
   [options.repo, options.from, options.to] = positional;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(options.repo)) return { error: `"${options.repo}" is not owner/name.` };
-  for (const key of ["maxSteps", "maxToolChars"]) {
+  for (const key of ["maxSteps", "maxToolChars", "maxInputTokens"]) {
     if (!Number.isInteger(options[key]) || options[key] < 0) return { error: `--${key} must be a whole number.` };
   }
   return options;
@@ -68,11 +69,12 @@ export async function runScout(options, deps = {}) {
       "upgrade_scout.max_steps": options.maxSteps,
       "upgrade_scout.max_tool_chars": options.maxToolChars,
       "upgrade_scout.compare_mode": options.compare,
+      "upgrade_scout.max_input_tokens": options.maxInputTokens,
     },
   }, async (span) => {
     try {
       result = await runAgent({ repo: options.repo, from: options.from, to: options.to }, {
-        model, tools, recorder, maxSteps: options.maxSteps, maxToolChars: options.maxToolChars,
+        model, tools, recorder, maxSteps: options.maxSteps, maxToolChars: options.maxToolChars, maxInputTokens: options.maxInputTokens,
       });
       span.set({ "upgrade_scout.stopped": result.stopped });
     } catch (error) {
@@ -88,5 +90,5 @@ export async function runScout(options, deps = {}) {
   const summary = `${result.stopped} in ${secs}s: ${result.modelCalls} model calls, ${result.toolCalls} tool calls, `
     + `${u.input_tokens} input + ${u.output_tokens} output tokens, list price $${u.cost.toFixed(4)} (paid: $0, free allocation), `
     + `${result.citedPrs.length} PRs cited (${result.unsupportedPrs.length} not found in tool results)`;
-  return { ok: result.stopped === "done", note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citedPrs: result.citedPrs, unsupportedPrs: result.unsupportedPrs } };
+  return { ok: result.stopped.startsWith("done"), note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citedPrs: result.citedPrs, unsupportedPrs: result.unsupportedPrs } };
 }

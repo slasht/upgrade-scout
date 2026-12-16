@@ -79,7 +79,7 @@ export function prsSeen(messages) {
  * :return: {note, steps, usage, toolCalls, modelCalls, stopped}.
  */
 export async function runAgent(input, deps) {
-  const { model, tools, recorder = null, maxSteps = 10, maxToolChars = 20000, maxTokens = 1024 } = deps;
+  const { model, tools, recorder = null, maxSteps = 10, maxToolChars = 20000, maxTokens = 1024, maxInputTokens = 40000 } = deps;
   const { repo, from, to } = input;
   const messages = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -105,12 +105,20 @@ export async function runAgent(input, deps) {
   }, async (agentSpan) => {
     let note = "";
     let stopped = "max_steps";
+    let finalReason = null; // set when a guard says: no more tools, write the note now
+    const done = new Map(); // "name args" -> the result text already sent to the model
     for (let step = 1; step <= maxSteps; step += 1) {
-      const reply = await chatSpan({ model, messages, maxTokens, recorder, step, totals });
+      if (!finalReason && step === maxSteps) finalReason = "last_step";
+      if (!finalReason && maxInputTokens && totals.input_tokens >= maxInputTokens) finalReason = "token_budget";
+      if (finalReason && !messages.some((m) => m.finalAsk)) {
+        await decisionSpan(recorder, "force_final", finalReason, { "upgrade_scout.input_tokens_so_far": totals.input_tokens, "upgrade_scout.step": step });
+        messages.push({ role: "user", content: FINAL_ASK[finalReason], finalAsk: true });
+      }
+      const reply = await chatSpan({ model, messages, maxTokens, recorder, step, totals, withTools: !finalReason });
       modelCalls += 1;
       if (!reply.tool_calls?.length) {
         note = reply.content;
-        stopped = "done";
+        stopped = finalReason ? `done_${finalReason}` : "done";
         break;
       }
       messages.push({
@@ -119,8 +127,21 @@ export async function runAgent(input, deps) {
         tool_calls: reply.tool_calls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
       });
       for (const call of reply.tool_calls) {
-        toolCalls += 1;
-        const text = await toolSpan({ call, tools, recorder, maxToolChars });
+        const key = `${call.name} ${normalArgs(call.arguments)}`;
+        let text;
+        if (finalReason === "rate_limited") {
+          await decisionSpan(recorder, "skip_tool", "rate_limited", { "gen_ai.tool.name": call.name });
+          text = JSON.stringify({ error: "Not run: the GitHub quota is used up. Write the note now from what you have." });
+        } else if (done.has(key)) {
+          await decisionSpan(recorder, "skip_tool", "duplicate_call", { "gen_ai.tool.name": call.name, "gen_ai.tool.call.arguments": call.arguments });
+          text = JSON.stringify({ note: "You already called this tool with these arguments; the result is above. Do not call it again." });
+        } else {
+          toolCalls += 1;
+          const out = await toolSpan({ call, tools, recorder, maxToolChars });
+          text = out.text;
+          if (out.errorType === "rate_limited") finalReason = "rate_limited";
+          else done.set(key, text);
+        }
         messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: text });
       }
     }
@@ -140,14 +161,41 @@ export async function runAgent(input, deps) {
       "upgrade_scout.model_calls": modelCalls,
       "upgrade_scout.tool_calls": toolCalls,
       "upgrade_scout.stopped": stopped,
+      "upgrade_scout.cost_usd_list": totals.cost,
       "gen_ai.output.messages": [{ role: "assistant", parts: [{ type: "text", content: note }] }],
     });
-    if (stopped !== "done") agentSpan.fail("max_steps", "The agent ran out of steps before writing a note.");
+    if (stopped === "max_steps") agentSpan.fail("max_steps", "The agent ran out of steps before writing a note.");
     return { note, stopped, usage: totals, toolCalls, modelCalls, messages, citedPrs: cited, unsupportedPrs: unsupported };
   });
 }
 
-async function chatSpan({ model, messages, maxTokens, recorder, step, totals }) {
+/** What the agent tells the model when a guard ends the tool phase. */
+export const FINAL_ASK = {
+  last_step: "This is your last step. Do not call tools. Write the note now from the results above.",
+  token_budget: "The token budget for this run is used up. Do not call tools. Write the note now from the results above.",
+  rate_limited: "GitHub's rate limit stopped the tools. Do not call tools. Write the note now from the results above, and say in one line that the data may be incomplete.",
+};
+
+/** Tool arguments in a stable form, so {"a":1,"b":2} and { "b": 2, "a": 1 } match. */
+export function normalArgs(text) {
+  try {
+    const v = JSON.parse(text || "{}");
+    return JSON.stringify(Object.keys(v).sort().reduce((o, k) => ({ ...o, [k]: v[k] }), {}));
+  } catch {
+    return String(text);
+  }
+}
+
+/** A zero-length span for a decision the agent's guards made. */
+async function decisionSpan(recorder, decision, reason, attributes = {}) {
+  return withSpan(recorder, {
+    op: "upgrade_scout.budget",
+    name: `${decision}: ${reason}`,
+    attributes: { "upgrade_scout.decision": decision, "upgrade_scout.reason": reason, "gen_ai.agent.name": AGENT_NAME, ...attributes },
+  }, async () => {});
+}
+
+async function chatSpan({ model, messages, maxTokens, recorder, step, totals, withTools = true }) {
   return withSpan(recorder, {
     op: "gen_ai.chat",
     name: `chat ${model.model}`,
@@ -161,9 +209,11 @@ async function chatSpan({ model, messages, maxTokens, recorder, step, totals }) 
       "gen_ai.input.messages": messages.slice(-4).map(asPart),
       "upgrade_scout.step": step,
       "upgrade_scout.messages": messages.length,
+      "upgrade_scout.tools_offered": withTools,
     },
   }, async (span) => {
-    const reply = await model.chat({ messages, tools: TOOL_DEFINITIONS, maxTokens });
+    const sent = messages.map(({ finalAsk, ...m }) => m);
+    const reply = await model.chat({ messages: sent, tools: withTools ? TOOL_DEFINITIONS : [], maxTokens });
     const usage = reply.usage || null;
     const cost = costOf(reply.model, usage);
     if (usage) {
@@ -212,7 +262,7 @@ async function toolSpan({ call, tools, recorder, maxToolChars }) {
     if (!fn || !args) {
       const why = !fn ? `There is no tool named ${call.name}.` : "The arguments are not valid JSON.";
       span.fail(!fn ? "unknown_tool" : "bad_arguments", why);
-      return JSON.stringify({ error: why });
+      return { text: JSON.stringify({ error: why }), errorType: !fn ? "unknown_tool" : "bad_arguments" };
     }
     try {
       const { result, meta } = await fn(args);
@@ -225,11 +275,11 @@ async function toolSpan({ call, tools, recorder, maxToolChars }) {
         "github.ratelimit.remaining": meta?.rateRemaining,
         "upgrade_scout.tag_fixes": meta?.tagFixes?.length ? meta.tagFixes.join(", ") : null,
       });
-      return out.text;
+      return { text: out.text, errorType: null };
     } catch (error) {
       span.set({ "github.status": error.meta?.status, "github.ratelimit.remaining": error.meta?.rateRemaining });
       span.fail(error.errorType || "tool_error", error.message);
-      return JSON.stringify({ error: error.message });
+      return { text: JSON.stringify({ error: error.message }), errorType: error.errorType || "tool_error" };
     }
   });
 }

@@ -7,7 +7,7 @@
   "bin": { "upgrade-scout": "bin/upgrade-scout.js" },
   "engines": { "node": ">=20" },
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "scout": "node bin/upgrade-scout.js",
     "demo": "node bin/upgrade-scout.js expressjs/express 4.21.2 5.0.0 --trace"
   },

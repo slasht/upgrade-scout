@@ -28,7 +28,10 @@ const store = new AsyncLocalStorage();
  */
 export function dsnFrom(env = process.env) {
   const value = String(env.SENTRY_DSN || "").trim();
-  return /^https:\/\/[A-Za-z0-9]+@[A-Za-z0-9.-]+(?::\d+)?\/\d+$/.test(value) ? value : "";
+  if (/^https:\/\/[A-Za-z0-9]+@[A-Za-z0-9.-]+(?::\d+)?\/\d+$/.test(value)) return value;
+  // Plain http only for a local test receiver (see test/sentry-envelope.test.js).
+  if (/^http:\/\/[A-Za-z0-9]+@127\.0\.0\.1:\d+\/\d+$/.test(value)) return value;
+  return "";
 }
 
 /**
