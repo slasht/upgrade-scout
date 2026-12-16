@@ -110,6 +110,33 @@ export function summarizeCompare(data, maxNotable = 40) {
   };
 }
 
+const RISKY_HEADING = /break|remov|deprecat|migrat|incompatib/i;
+
+/**
+ * The PR numbers that release notes list under a risky heading ("Breaking changes",
+ * "Removed", "Deprecated", "Migration"), for repos that do not mark commits with "!".
+ *
+ * :param body: Release notes in Markdown.
+ * :return: {headings: [...], prs: [...]}.
+ */
+export function riskyInNotes(body) {
+  const headings = [];
+  const prs = new Set();
+  let risky = false;
+  for (const line of String(body || "").split("\n")) {
+    const h = /^\s*(#{1,6}\s+|\*\*)(.+?)(\*\*)?:?\s*$/.exec(line);
+    if (h && (line.trim().startsWith("#") || /^\s*\*\*[^*]+\*\*:?\s*$/.test(line))) {
+      risky = RISKY_HEADING.test(h[2]);
+      if (risky) headings.push(h[2].replace(/[*:]/g, "").trim());
+      continue;
+    }
+    if (risky) {
+      for (const m of line.matchAll(/#(\d{1,6})\b|\/pull\/(\d+)/g)) prs.add(Number(m[1] || m[2]));
+    }
+  }
+  return { headings, prs: [...prs] };
+}
+
 /**
  * The tool definitions the model sees (OpenAI function format).
  */
@@ -215,7 +242,17 @@ export function makeTools(gh, { compareMode = "summary" } = {}) {
     async get_release_notes({ repo, tag }) {
       const r = repoPath(repo);
       const { data, meta, tagFixes } = await withTags(gh, r, [tag], (t) => gh.get(`/repos/${r}/releases/tags/${enc(t)}`));
-      return { result: { tag: data.tag_name, name: data.name, date: (data.published_at || "").slice(0, 10), body: data.body || "" }, meta: { ...meta, tagFixes } };
+      const body = data.body || "";
+      const risky = riskyInNotes(body);
+      const result = {
+        tag: data.tag_name,
+        name: data.name,
+        date: (data.published_at || "").slice(0, 10),
+        ...(risky.prs.length ? { risky_sections: risky.headings, breaking_prs: risky.prs } : {}),
+        body,
+        ...(body.length < 400 ? { hint: "These release notes are short. A CHANGELOG file may have the details." } : {}),
+      };
+      return { result, meta: { ...meta, tagFixes } };
     },
 
     async get_pull_request({ repo, number }) {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { githubClient } from "../src/github.js";
-import { commitKind, makeTools, otherSpelling, prNumbersIn, resolveTag, summarizeCompare } from "../src/tools.js";
+import { commitKind, makeTools, otherSpelling, prNumbersIn, resolveTag, riskyInNotes, summarizeCompare } from "../src/tools.js";
 import { compareBody, fakeGitHub, reply } from "./helpers.js";
 
 test("prNumbersIn finds squash and merge PR numbers", () => {
@@ -88,4 +88,19 @@ test("the GitHub client sends a token only when given one", async () => {
   assert.equal(seen.Authorization, undefined);
   await githubClient({ fetchImpl, token: "t" }).get("/x");
   assert.equal(seen.Authorization, "Bearer t");
+});
+
+test("riskyInNotes takes PRs from Removed and Breaking sections only", () => {
+  const body = "### Added\n- new thing (#1)\n### Removed\n- old webpack build (#2)\n- https://github.com/a/b/pull/3\n### Fixed\n- bug (#4)\n**Breaking changes:**\n- drop x (#5)";
+  assert.deepEqual(riskyInNotes(body), { headings: ["Removed", "Breaking changes"], prs: [2, 3, 5] });
+  assert.deepEqual(riskyInNotes("no headings #9"), { headings: [], prs: [] });
+});
+
+test("get_release_notes adds breaking_prs and a hint for short notes", async () => {
+  const fetchImpl = fakeGitHub({
+    "/repos/a/b/releases/tags/v2": { tag_name: "v2", body: "### Removed\n- y (#5)" },
+  });
+  const { result } = await makeTools(githubClient({ fetchImpl })).get_release_notes({ repo: "a/b", tag: "v2" });
+  assert.deepEqual(result.breaking_prs, [5]);
+  assert.match(result.hint, /CHANGELOG/);
 });
