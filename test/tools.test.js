@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { githubClient } from "../src/github.js";
-import { commitKind, makeTools, otherSpelling, prNumbersIn, resolveTag, riskyInNotes, summarizeCompare } from "../src/tools.js";
+import { commitKind, makeTools, otherSpelling, prNumbersIn, resolveTag, riskyInNotes, summarizeCompare, linkedChangelog } from "../src/tools.js";
 import { compareBody, fakeGitHub, reply } from "./helpers.js";
 
 test("prNumbersIn finds squash and merge PR numbers", () => {
@@ -110,4 +110,19 @@ test("with tagFix off, a wrong tag spelling fails as not_found (the first versio
   const tools = makeTools(githubClient({ fetchImpl }), { tagFix: false });
   await assert.rejects(tools.compare_versions({ repo: "a/b", base: "4.0.0", head: "5.0.0" }), (e) => e.errorType === "not_found");
   assert.equal(fetchImpl.calls.length, 1);
+});
+
+test("linkedChangelog finds the changelog the release notes link to", () => {
+  const body = "Please refer to [CHANGELOG.md](https://github.com/vitejs/vite/blob/v6.0.0/packages/vite/CHANGELOG.md) for details.";
+  assert.deepEqual(linkedChangelog(body, "vitejs/vite"), { ref: "v6.0.0", path: "packages/vite/CHANGELOG.md" });
+  assert.equal(linkedChangelog("see https://github.com/other/repo/blob/main/CHANGELOG.md", "vitejs/vite"), null);
+  assert.equal(linkedChangelog("see https://github.com/vitejs/vite/blob/main/README.md", "vitejs/vite"), null);
+});
+
+test("short release notes that link a changelog get a hint with its path", async () => {
+  const fetchImpl = fakeGitHub({
+    "/repos/vitejs/vite/releases/tags/v6.0.0": { tag_name: "v6.0.0", body: "Please refer to [CHANGELOG.md](https://github.com/vitejs/vite/blob/v6.0.0/packages/vite/CHANGELOG.md) for details." },
+  });
+  const { result } = await makeTools(githubClient({ fetchImpl })).get_release_notes({ repo: "vitejs/vite", tag: "v6.0.0" });
+  assert.match(result.hint, /path "packages\/vite\/CHANGELOG.md" and ref "v6.0.0"/);
 });

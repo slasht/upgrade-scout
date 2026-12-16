@@ -111,6 +111,22 @@ export function summarizeCompare(data, maxNotable = 40) {
   };
 }
 
+/**
+ * A changelog or migration file that release notes link to, inside the same repo.
+ *
+ * :param body: Release notes in Markdown.
+ * :param repo: owner/name.
+ * :return: {path, ref} or null.
+ */
+export function linkedChangelog(body, repo) {
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`github\\.com/${escaped}/blob/([^/\\s)]+)/([^\\s)#?]+\\.md)`, "gi");
+  for (const m of String(body || "").matchAll(re)) {
+    if (/change|history|release|migrat|upgrad/i.test(m[2])) return { ref: decodeURIComponent(m[1]), path: decodeURIComponent(m[2]) };
+  }
+  return null;
+}
+
 const RISKY_HEADING = /break|remov|deprecat|migrat|incompatib/i;
 
 /**
@@ -208,6 +224,14 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+/** A hint for short release notes: the linked changelog if there is one. */
+function hintFor(body, repo) {
+  if (body.length >= 400) return {};
+  const linked = linkedChangelog(body, repo);
+  if (linked) return { hint: `These notes link to ${linked.path}. Use read_file with path "${linked.path}" and ref "${linked.ref}".` };
+  return { hint: "These release notes are short. A CHANGELOG file may have the details." };
+}
+
 /**
  * Make the tool functions over a GitHub client.
  *
@@ -251,7 +275,7 @@ export function makeTools(gh, { compareMode = "summary", tagFix = true } = {}) {
         date: (data.published_at || "").slice(0, 10),
         ...(risky.prs.length ? { risky_sections: risky.headings, breaking_prs: risky.prs } : {}),
         body,
-        ...(body.length < 400 ? { hint: "These release notes are short. A CHANGELOG file may have the details." } : {}),
+        ...hintFor(body, r),
       };
       return { result, meta: { ...meta, tagFixes } };
     },
