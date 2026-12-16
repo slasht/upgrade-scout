@@ -6,7 +6,7 @@ import { modelClient, DEFAULT_MODEL, DEFAULT_MODEL_URL } from "./model.js";
 import { makeTools } from "./tools.js";
 import { Recorder, setConversation, withSpan } from "./tracing.js";
 
-const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--save file]";
+const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--compare summary|raw] [--save file]";
 
 /**
  * Parse the CLI arguments.
@@ -16,7 +16,7 @@ const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--
  */
 export function parseArgs(argv) {
   const positional = [];
-  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, save: "" };
+  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, save: "", compare: "summary" };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -25,11 +25,13 @@ export function parseArgs(argv) {
     else if (a === "--max-steps") options.maxSteps = Number(next());
     else if (a === "--max-tool-chars") options.maxToolChars = Number(next());
     else if (a === "--save") options.save = next();
+    else if (a === "--compare") options.compare = next();
     else if (a === "-h" || a === "--help") return { error: USAGE };
     else if (a.startsWith("--")) return { error: `Unknown option ${a}\n${USAGE}` };
     else positional.push(a);
   }
   if (positional.length !== 3) return { error: USAGE };
+  if (!["summary", "raw"].includes(options.compare)) return { error: "--compare must be summary or raw." };
   [options.repo, options.from, options.to] = positional;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(options.repo)) return { error: `"${options.repo}" is not owner/name.` };
   for (const key of ["maxSteps", "maxToolChars"]) {
@@ -49,7 +51,7 @@ export async function runScout(options, deps = {}) {
   const env = deps.env || {};
   const recorder = new Recorder();
   const gh = githubClient({ token: env.GITHUB_TOKEN || "", fetchImpl: deps.fetchImpl || fetch });
-  const tools = deps.tools || makeTools(gh);
+  const tools = deps.tools || makeTools(gh, { compareMode: options.compare });
   const model = deps.model || modelClient({ url: env.UPGRADE_SCOUT_MODEL_URL || DEFAULT_MODEL_URL, model: options.model, fetchImpl: deps.fetchImpl || fetch });
   if (deps.conversationId) setConversation(deps.conversationId);
   const started = Date.now();
@@ -65,6 +67,7 @@ export async function runScout(options, deps = {}) {
       "upgrade_scout.github_auth": gh.authenticated,
       "upgrade_scout.max_steps": options.maxSteps,
       "upgrade_scout.max_tool_chars": options.maxToolChars,
+      "upgrade_scout.compare_mode": options.compare,
     },
   }, async (span) => {
     try {

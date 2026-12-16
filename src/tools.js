@@ -63,6 +63,53 @@ export function prNumbersIn(message) {
   return [...out];
 }
 
+const QUIET_TYPES = new Set(["docs", "test", "tests", "chore", "ci", "build", "style", "release", "wip"]);
+
+/** A commit's first line as {type, scope, breaking}. Conventional Commits, else type "other". */
+export function commitKind(message) {
+  const text = String(message || "");
+  const line = text.split("\n")[0];
+  const m = /^(\w+)(?:\(([^)]*)\))?(!)?:/.exec(line);
+  const breaking = Boolean(m?.[3]) || /BREAKING[ -]CHANGE/.test(text) || /^breaking\b/i.test(line);
+  return { type: m ? m[1].toLowerCase() : "other", scope: m?.[2] || null, breaking };
+}
+
+/**
+ * The compare view, summarised for a model: every breaking commit, counts by type, the
+ * notable commits newest first, and the most-changed files. Docs, tests and chores are counted,
+ * not listed.
+ *
+ * :param data: GitHub's compare response.
+ * :param maxNotable: How many non-breaking notable commits to list.
+ * :return: The summary.
+ */
+export function summarizeCompare(data, maxNotable = 40) {
+  const commits = (data.commits || []).map((c) => {
+    const message = String(c.commit?.message || "");
+    return { sha: c.sha.slice(0, 7), message: message.split("\n")[0], prs: prNumbersIn(message), ...commitKind(message) };
+  });
+  const byType = {};
+  for (const c of commits) byType[c.type] = (byType[c.type] || 0) + 1;
+  const slim = ({ sha, message, prs }) => ({ sha, message, prs });
+  const breaking = commits.filter((c) => c.breaking).map(slim);
+  const notable = commits.filter((c) => !c.breaking && !QUIET_TYPES.has(c.type)).reverse();
+  const files = [...(data.files || [])].sort((a, b) => (b.changes || 0) - (a.changes || 0));
+  const total = data.total_commits ?? commits.length;
+  return {
+    total_commits: total,
+    commits_returned: commits.length,
+    partial: commits.length < total,
+    breaking_prs: [...new Set(breaking.flatMap((c) => c.prs))],
+    breaking,
+    by_type: byType,
+    notable: notable.slice(0, maxNotable).map(slim),
+    notable_not_listed: Math.max(0, notable.length - maxNotable),
+    files_changed: files.length,
+    top_files: files.slice(0, 15).map((f) => ({ file: f.filename, status: f.status, changes: f.changes })),
+    ...(commits.length < total ? { hint: `GitHub returned ${commits.length} of ${total} commits. Read the CHANGELOG or release notes for the rest.` } : {}),
+  };
+}
+
 /**
  * The tool definitions the model sees (OpenAI function format).
  */
@@ -83,7 +130,7 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "compare_versions",
-      description: "Compare two tags of a repo: number of commits, each commit's first line with the PR numbers it names, and the changed files.",
+      description: "Compare two tags of a repo: every commit marked breaking, commit counts by type, the notable commits with the PR numbers they name, and the most-changed files.",
       parameters: {
         type: "object",
         properties: {
@@ -139,7 +186,7 @@ export const TOOL_DEFINITIONS = [
  * :param gh: A githubClient.
  * :return: {name: async (args) -> {result, meta}}.
  */
-export function makeTools(gh) {
+export function makeTools(gh, { compareMode = "summary" } = {}) {
   return {
     async list_releases({ repo }) {
       const r = repoPath(repo);
@@ -152,6 +199,8 @@ export function makeTools(gh) {
       const r = repoPath(repo);
       if (!base || !head) throw toolError("compare_versions needs base and head tags.", "bad_arguments");
       const { data, meta, tagFixes } = await withTags(gh, r, [base, head], (b, h) => gh.get(`/repos/${r}/compare/${enc(b)}...${enc(h)}`));
+      if (compareMode === "summary") return { result: summarizeCompare(data), meta: { ...meta, tagFixes } };
+      // "raw": every commit and file as GitHub returns them (the first version; kept to compare).
       const commits = (data.commits || []).map((c) => {
         const line = String(c.commit?.message || "").split("\n")[0];
         return { sha: c.sha.slice(0, 7), message: line, prs: prNumbersIn(c.commit?.message) };

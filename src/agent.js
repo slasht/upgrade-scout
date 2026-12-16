@@ -49,6 +49,15 @@ export function citedPrs(note) {
  * :param messages: The conversation, with tool messages.
  * :return: A Set of numbers.
  */
+export function breakingSeen(messages) {
+  const seen = new Set();
+  for (const m of messages) {
+    if (m.role !== "tool") continue;
+    for (const x of String(m.content || "").matchAll(/"breaking_prs":\[([\d,]*)\]/g)) x[1].split(",").filter(Boolean).forEach((n) => seen.add(Number(n)));
+  }
+  return seen;
+}
+
 export function prsSeen(messages) {
   const seen = new Set();
   for (const m of messages) {
@@ -118,9 +127,12 @@ export async function runAgent(input, deps) {
     const cited = citedPrs(note);
     const seen = prsSeen(messages);
     const unsupported = cited.filter((n) => !seen.has(n));
+    const breaking = breakingSeen(messages);
     agentSpan.set({
       "upgrade_scout.cited_prs": cited.length,
       "upgrade_scout.unsupported_prs": unsupported.length,
+      "upgrade_scout.breaking_prs_seen": breaking.size,
+      "upgrade_scout.breaking_prs_cited": cited.filter((n) => breaking.has(n)).length,
       "upgrade_scout.unsupported_pr_list": unsupported.length ? unsupported.map((n) => `#${n}`).join(", ") : null,
       "gen_ai.usage.input_tokens": totals.input_tokens,
       "gen_ai.usage.output_tokens": totals.output_tokens,

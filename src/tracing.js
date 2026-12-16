@@ -196,7 +196,7 @@ export function formatTree(recorder) {
     const keys = [
       "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.response.finish_reasons",
       "gen_ai.tool.call.arguments", "upgrade_scout.result_chars", "github.ratelimit.remaining",
-      "upgrade_scout.tag_fixes", "upgrade_scout.result_clipped", "upgrade_scout.cited_prs", "upgrade_scout.unsupported_prs",
+      "upgrade_scout.tag_fixes", "upgrade_scout.result_clipped", "upgrade_scout.cited_prs", "upgrade_scout.unsupported_prs", "upgrade_scout.breaking_prs_seen", "upgrade_scout.breaking_prs_cited",
       "upgrade_scout.decision", "upgrade_scout.reason", "error.type",
     ];
     return keys.filter((k) => a[k] != null).map((k) => `${k.split(".").slice(-1)[0]}=${String(a[k]).slice(0, 80)}`).join(" ");
