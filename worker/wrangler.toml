@@ -1,0 +1,29 @@
+# upgrade-scout-model: a small free model endpoint (Cloudflare Workers AI) for Upgrade Scout.
+name = "upgrade-scout-model"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# The Worker logs nothing about prompts or replies.
+[observability]
+enabled = false
+
+[ai]
+binding = "AI"
+
+[[durable_objects.bindings]]
+name = "LIMITER"
+class_name = "Limiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Limiter"]
+
+[vars]
+# The models a client may ask for. The first one is the default.
+MODELS = "@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/mistralai/mistral-small-3.1-24b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct"
+# Daily caps. DAILY_NEURONS keeps this Worker well inside the account's free 10,000 neurons a day.
+PER_IP_DAILY = "150"
+DAILY_NEURONS = "5000"
+MAX_TOKENS = "1024"
+MAX_BODY_BYTES = "120000"
