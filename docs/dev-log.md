@@ -112,3 +112,10 @@ upgrade_scout.run  scout axios/axios 0.27.2 -> 1.0.0  34889ms
     gen_ai.chat  chat @cf/meta/llama-3.3-70b-instruct-fp8-fast  26891ms  input_tokens=7887 output_tokens=692 finish_reasons=["stop"]
 ```
 
+## Runs in Sentry (16 Dec 2026)
+
+| Trace | Run | Result |
+| --- | --- | --- |
+| 900a4712bada4c54a4e6ade9ab93004c | express 4.21.2 -> 5.0.0 | 23 spans, 17.5 s, 4 model + 3 tool calls, 13,611 in + 355 out tokens, $0.0048 list; tag_fixes 5.0.0 -> v5.0.0; 5 PRs cited |
+| 4822a64e724b451b9d8f741c1d8e62ec | vite 5.4.0 -> 6.0.0, `--compare raw` | 24 spans, 25.5 s, 6 model + 5 tool calls, 39,750 in + 367 out, $0.0125; compare 52,850 chars clipped; 2 of 17 breaking PRs cited (by hand); red read_file not_found on CHANGELOG.md (fixed in 8a1a0f0) |
+| ed5d52bfdb9b471c979fa0f3cf7d11cd | vite 5.4.0 -> 6.0.0, default | compare 8,250 chars; next call 4,794 input tokens (raw: 8,979); stopped by the Worker's daily_cap on the 4th model call |
