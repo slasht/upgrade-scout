@@ -15,6 +15,47 @@ function toolError(message, errorType) {
 
 const enc = encodeURIComponent;
 
+/** The other spelling of a version tag: "5.0.0" <-> "v5.0.0". */
+export function otherSpelling(tag) {
+  const t = String(tag || "");
+  return /^v\d/.test(t) ? t.slice(1) : /^\d/.test(t) ? `v${t}` : null;
+}
+
+/**
+ * The tag name the repo really uses for a version. People (and models) write "5.0.0" when the
+ * tag is "v5.0.0", and the other way round. Checks the name as given first.
+ *
+ * :param gh: A githubClient.
+ * :param repo: owner/name.
+ * :param tag: The version or tag as asked.
+ * :return: {tag, fixed} where fixed is true when the other spelling was used.
+ */
+export async function resolveTag(gh, repo, tag) {
+  try {
+    await gh.get(`/repos/${repo}/git/ref/tags/${enc(tag)}`);
+    return { tag, fixed: false };
+  } catch (error) {
+    const other = otherSpelling(tag);
+    if (error.errorType !== "not_found" || !other) throw error;
+    await gh.get(`/repos/${repo}/git/ref/tags/${enc(other)}`);
+    return { tag: other, fixed: true };
+  }
+}
+
+/** Run fn(tag...) and, on a 404, again with each tag resolved to the spelling the repo uses. */
+async function withTags(gh, repo, tags, fn) {
+  try {
+    return { ...(await fn(...tags)), tagFixes: [] };
+  } catch (error) {
+    if (error.errorType !== "not_found") throw error;
+    const resolved = [];
+    for (const t of tags) resolved.push(await resolveTag(gh, repo, t));
+    if (!resolved.some((r) => r.fixed)) throw error;
+    const out = await fn(...resolved.map((r) => r.tag));
+    return { ...out, tagFixes: resolved.map((r, i) => (r.fixed ? `${tags[i]} -> ${r.tag}` : null)).filter(Boolean) };
+  }
+}
+
 /** PR numbers named in a commit message, like "(#1234)" or "Merge pull request #1234". */
 export function prNumbersIn(message) {
   const out = new Set();
@@ -110,7 +151,7 @@ export function makeTools(gh) {
     async compare_versions({ repo, base, head }) {
       const r = repoPath(repo);
       if (!base || !head) throw toolError("compare_versions needs base and head tags.", "bad_arguments");
-      const { data, meta } = await gh.get(`/repos/${r}/compare/${enc(base)}...${enc(head)}`);
+      const { data, meta, tagFixes } = await withTags(gh, r, [base, head], (b, h) => gh.get(`/repos/${r}/compare/${enc(b)}...${enc(h)}`));
       const commits = (data.commits || []).map((c) => {
         const line = String(c.commit?.message || "").split("\n")[0];
         return { sha: c.sha.slice(0, 7), message: line, prs: prNumbersIn(c.commit?.message) };
@@ -118,14 +159,14 @@ export function makeTools(gh) {
       const files = (data.files || []).map((f) => ({ file: f.filename, status: f.status, changes: f.changes }));
       return {
         result: { total_commits: data.total_commits, commits, files_changed: files.length, files },
-        meta,
+        meta: { ...meta, tagFixes },
       };
     },
 
     async get_release_notes({ repo, tag }) {
       const r = repoPath(repo);
-      const { data, meta } = await gh.get(`/repos/${r}/releases/tags/${enc(tag)}`);
-      return { result: { tag: data.tag_name, name: data.name, date: (data.published_at || "").slice(0, 10), body: data.body || "" }, meta };
+      const { data, meta, tagFixes } = await withTags(gh, r, [tag], (t) => gh.get(`/repos/${r}/releases/tags/${enc(t)}`));
+      return { result: { tag: data.tag_name, name: data.name, date: (data.published_at || "").slice(0, 10), body: data.body || "" }, meta: { ...meta, tagFixes } };
     },
 
     async get_pull_request({ repo, number }) {

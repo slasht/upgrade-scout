@@ -83,6 +83,7 @@ export async function runScout(options, deps = {}) {
   }
   const u = result.usage;
   const summary = `${result.stopped} in ${secs}s: ${result.modelCalls} model calls, ${result.toolCalls} tool calls, `
-    + `${u.input_tokens} input + ${u.output_tokens} output tokens, list price $${u.cost.toFixed(4)} (paid: $0, free allocation)`;
-  return { ok: result.stopped === "done", note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls } };
+    + `${u.input_tokens} input + ${u.output_tokens} output tokens, list price $${u.cost.toFixed(4)} (paid: $0, free allocation), `
+    + `${result.citedPrs.length} PRs cited`;
+  return { ok: result.stopped === "done", note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citedPrs: result.citedPrs } };
 }

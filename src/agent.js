@@ -37,6 +37,11 @@ export function toolText(result, maxChars) {
   return { text: `${full.slice(0, maxChars)}... [clipped: ${full.length - maxChars} more chars]`, chars: full.length, clipped: true };
 }
 
+/** The PR numbers a note cites, like #1234. */
+export function citedPrs(note) {
+  return [...new Set([...String(note || "").matchAll(/#(\d{1,6})\b/g)].map((m) => Number(m[1])))];
+}
+
 /**
  * Run the agent once.
  *
@@ -90,7 +95,9 @@ export async function runAgent(input, deps) {
         messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: text });
       }
     }
+    const cited = citedPrs(note);
     agentSpan.set({
+      "upgrade_scout.cited_prs": cited.length,
       "gen_ai.usage.input_tokens": totals.input_tokens,
       "gen_ai.usage.output_tokens": totals.output_tokens,
       "gen_ai.usage.total_tokens": totals.input_tokens + totals.output_tokens,
@@ -100,7 +107,7 @@ export async function runAgent(input, deps) {
       "gen_ai.output.messages": [{ role: "assistant", parts: [{ type: "text", content: note }] }],
     });
     if (stopped !== "done") agentSpan.fail("max_steps", "The agent ran out of steps before writing a note.");
-    return { note, stopped, usage: totals, toolCalls, modelCalls, messages };
+    return { note, stopped, usage: totals, toolCalls, modelCalls, messages, citedPrs: cited };
   });
 }
 
@@ -180,6 +187,7 @@ async function toolSpan({ call, tools, recorder, maxToolChars }) {
         "upgrade_scout.result_clipped": out.clipped,
         "github.status": meta?.status,
         "github.ratelimit.remaining": meta?.rateRemaining,
+        "upgrade_scout.tag_fixes": meta?.tagFixes?.length ? meta.tagFixes.join(", ") : null,
       });
       return out.text;
     } catch (error) {
