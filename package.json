@@ -1,0 +1,17 @@
+{
+  "name": "upgrade-scout",
+  "version": "0.1.0",
+  "description": "An AI agent that reads a GitHub repo's releases, compare view and pull requests, and writes a short 'what could break if I upgrade' note with cited PRs. Traced with Sentry.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "upgrade-scout": "bin/upgrade-scout.js" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/",
+    "scout": "node bin/upgrade-scout.js",
+    "demo": "node bin/upgrade-scout.js expressjs/express 4.21.2 5.0.0 --trace"
+  },
+  "dependencies": {
+    "@sentry/node": "11.27.0"
+  }
+}

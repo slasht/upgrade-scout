@@ -1,0 +1,160 @@
+// The agent's tools. Each one reads public GitHub data and returns plain JSON for the model.
+
+/** Validate "owner/name". */
+function repoPath(repo) {
+  const value = String(repo || "").trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw toolError(`"${repo}" is not owner/name.`, "bad_arguments");
+  return value;
+}
+
+function toolError(message, errorType) {
+  const error = new Error(message);
+  error.errorType = errorType;
+  return error;
+}
+
+const enc = encodeURIComponent;
+
+/** PR numbers named in a commit message, like "(#1234)" or "Merge pull request #1234". */
+export function prNumbersIn(message) {
+  const out = new Set();
+  for (const m of String(message || "").matchAll(/(?:\(#|pull request #|\s#)(\d{1,6})\b/g)) out.add(Number(m[1]));
+  return [...out];
+}
+
+/**
+ * The tool definitions the model sees (OpenAI function format).
+ */
+export const TOOL_DEFINITIONS = [
+  {
+    type: "function",
+    function: {
+      name: "list_releases",
+      description: "List the most recent releases of a GitHub repo: tag, name and date. Use it to find the exact tag names for the two versions.",
+      parameters: {
+        type: "object",
+        properties: { repo: { type: "string", description: "owner/name, for example expressjs/express" } },
+        required: ["repo"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "compare_versions",
+      description: "Compare two tags of a repo: number of commits, each commit's first line with the PR numbers it names, and the changed files.",
+      parameters: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "owner/name" },
+          base: { type: "string", description: "the older tag, exactly as list_releases shows it" },
+          head: { type: "string", description: "the newer tag, exactly as list_releases shows it" },
+        },
+        required: ["repo", "base", "head"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_release_notes",
+      description: "Read the release notes that the maintainers wrote for one tag.",
+      parameters: {
+        type: "object",
+        properties: { repo: { type: "string" }, tag: { type: "string" } },
+        required: ["repo", "tag"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_pull_request",
+      description: "Read one pull request: title, labels, merge date and description. Use it for PRs that look like breaking changes.",
+      parameters: {
+        type: "object",
+        properties: { repo: { type: "string" }, number: { type: "integer" } },
+        required: ["repo", "number"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read a text file from the repo at a tag, for example CHANGELOG.md, HISTORY.md or a migration guide.",
+      parameters: {
+        type: "object",
+        properties: { repo: { type: "string" }, path: { type: "string" }, ref: { type: "string", description: "a tag or branch" } },
+        required: ["repo", "path"],
+      },
+    },
+  },
+];
+
+/**
+ * Make the tool functions over a GitHub client.
+ *
+ * :param gh: A githubClient.
+ * :return: {name: async (args) -> {result, meta}}.
+ */
+export function makeTools(gh) {
+  return {
+    async list_releases({ repo }) {
+      const r = repoPath(repo);
+      const { data, meta } = await gh.get(`/repos/${r}/releases?per_page=30`);
+      const result = data.map((x) => ({ tag: x.tag_name, name: x.name, date: (x.published_at || "").slice(0, 10), prerelease: x.prerelease }));
+      return { result, meta };
+    },
+
+    async compare_versions({ repo, base, head }) {
+      const r = repoPath(repo);
+      if (!base || !head) throw toolError("compare_versions needs base and head tags.", "bad_arguments");
+      const { data, meta } = await gh.get(`/repos/${r}/compare/${enc(base)}...${enc(head)}`);
+      const commits = (data.commits || []).map((c) => {
+        const line = String(c.commit?.message || "").split("\n")[0];
+        return { sha: c.sha.slice(0, 7), message: line, prs: prNumbersIn(c.commit?.message) };
+      });
+      const files = (data.files || []).map((f) => ({ file: f.filename, status: f.status, changes: f.changes }));
+      return {
+        result: { total_commits: data.total_commits, commits, files_changed: files.length, files },
+        meta,
+      };
+    },
+
+    async get_release_notes({ repo, tag }) {
+      const r = repoPath(repo);
+      const { data, meta } = await gh.get(`/repos/${r}/releases/tags/${enc(tag)}`);
+      return { result: { tag: data.tag_name, name: data.name, date: (data.published_at || "").slice(0, 10), body: data.body || "" }, meta };
+    },
+
+    async get_pull_request({ repo, number }) {
+      const r = repoPath(repo);
+      const n = Number(number);
+      if (!Number.isInteger(n) || n <= 0) throw toolError(`"${number}" is not a PR number.`, "bad_arguments");
+      const { data, meta } = await gh.get(`/repos/${r}/pulls/${n}`);
+      return {
+        result: {
+          number: data.number,
+          title: data.title,
+          labels: (data.labels || []).map((l) => l.name),
+          merged_at: data.merged_at,
+          url: data.html_url,
+          body: data.body || "",
+        },
+        meta,
+      };
+    },
+
+    async read_file({ repo, path, ref }) {
+      const r = repoPath(repo);
+      const clean = String(path || "").replace(/^\/+/, "");
+      if (!clean || clean.includes("..")) throw toolError(`"${path}" is not a file path.`, "bad_arguments");
+      const query = ref ? `?ref=${enc(ref)}` : "";
+      const { data, meta } = await gh.get(`/repos/${r}/contents/${clean.split("/").map(enc).join("/")}${query}`);
+      if (Array.isArray(data) || data.type !== "file") throw toolError(`${clean} is not a file.`, "not_a_file");
+      const text = Buffer.from(data.content || "", "base64").toString("utf8");
+      return { result: { path: clean, ref: ref || null, size: text.length, text }, meta };
+    },
+  };
+}
