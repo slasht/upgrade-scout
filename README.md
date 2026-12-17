@@ -27,7 +27,7 @@ node bin/upgrade-scout.js expressjs/express 4.21.2 5.0.0 --trace
 npm test
 ```
 
-Options: `--trace` prints the span tree, `--model <id>`, `--max-steps <n>`, `--max-input-tokens <n>` (token budget), `--max-tool-chars <n>`, `--compare raw` (the first version of the compare tool, kept for before and after traces), `--save <file>`.
+Options: `--trace` prints the span tree, `--model <id>`, `--max-steps <n>`, `--max-input-tokens <n>` (token budget), `--max-tool-chars <n>`, `--compare raw` (the first version of the compare tool), `--no-tag-fix` (no retry of `5.0.0` as `v5.0.0`), `--no-revise` (keep the first draft of the note), `--save <file>`. The `--compare raw`, `--no-tag-fix` and `--no-revise` flags keep the first behaviours, so each before and after can be traced side by side.
 
 Environment variables, all optional:
 
@@ -39,7 +39,7 @@ Environment variables, all optional:
 
 ## How it works
 
-- `src/agent.js`: the tool loop. Guards: a token budget, a last step with no tools, a stop on GitHub's rate limit, and no repeat of a call already made. Checks on the note: PRs cited, PRs cited that no tool returned, risky PRs seen and cited.
+- `src/agent.js`: the tool loop. Guards: a token budget, a last step with no tools, a stop on GitHub's rate limit, and no repeat of a call already made. Checks on the note: PRs cited, PRs cited that no tool returned, risky PRs seen, cited, and explained under "What could break". When that section leaves out risky PRs, the note goes back to the model once (`revise_note`). When the model is not available, the agent writes a plain note from the tool results (`fallback_note`).
 - `src/tools.js`: five tools over GitHub's public REST API: `list_releases`, `compare_versions`, `get_release_notes`, `get_pull_request`, `read_file`.
 - `src/tracing.js`: one `withSpan` helper that writes each span to Sentry (when on) and to a local recorder (for `--trace` and the tests).
 - `worker/`: a small Cloudflare Worker in front of Workers AI (Llama 3.3 70B by default). It returns tool calls and the model's real token counts, and caps its own use at 5,000 neurons a day, inside Cloudflare's free daily allocation. Deploy your own with `cd worker && npx wrangler deploy`.
@@ -52,7 +52,7 @@ Environment variables, all optional:
 | `gen_ai.invoke_agent` | `invoke_agent upgrade_scout` | token totals, model and tool calls, `upgrade_scout.stopped`, `cited_prs`, `unsupported_prs`, `breaking_prs_seen`, `breaking_prs_cited` |
 | `gen_ai.chat` | `chat <model>` | `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.cost.*` (Workers AI list price), finish reason, tools offered |
 | `gen_ai.execute_tool` | `execute_tool <tool>` | `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `upgrade_scout.result_chars`, `result_clipped`, `tag_fixes`, `github.ratelimit.remaining`, `error.type` |
-| `upgrade_scout.budget` | `<decision>: <reason>` | `skip_tool` or `force_final`, because of `duplicate_call`, `rate_limited`, `token_budget` or `last_step` |
+| `upgrade_scout.budget` | `<decision>: <reason>` | `skip_tool`, `force_final`, `revise_note` or `fallback_note`, because of `duplicate_call`, `rate_limited`, `token_budget`, `last_step`, `uncited_breaking` or the model error |
 
 `docs/dev-log.md` has the span trees of the first real runs and the problems they showed.
 
