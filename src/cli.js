@@ -6,7 +6,7 @@ import { modelClient, DEFAULT_MODEL, DEFAULT_MODEL_URL } from "./model.js";
 import { makeTools } from "./tools.js";
 import { Recorder, setConversation, withSpan } from "./tracing.js";
 
-const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--max-input-tokens n] [--compare summary|raw] [--no-tag-fix] [--save file]";
+const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--trace] [--model id] [--max-steps n] [--max-tool-chars n] [--max-input-tokens n] [--compare summary|raw] [--no-tag-fix] [--no-revise] [--save file]";
 
 /**
  * Parse the CLI arguments.
@@ -16,7 +16,7 @@ const USAGE = "Usage: upgrade-scout <owner/repo> <from-version> <to-version> [--
  */
 export function parseArgs(argv) {
   const positional = [];
-  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, maxInputTokens: 40000, save: "", compare: "summary", tagFix: true };
+  const options = { trace: false, model: DEFAULT_MODEL, maxSteps: 10, maxToolChars: 20000, maxInputTokens: 40000, save: "", compare: "summary", tagFix: true, revise: true };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -28,6 +28,7 @@ export function parseArgs(argv) {
     else if (a === "--save") options.save = next();
     else if (a === "--compare") options.compare = next();
     else if (a === "--no-tag-fix") options.tagFix = false;
+    else if (a === "--no-revise") options.revise = false;
     else if (a === "-h" || a === "--help") return { error: USAGE };
     else if (a.startsWith("--")) return { error: `Unknown option ${a}\n${USAGE}` };
     else positional.push(a);
@@ -71,12 +72,13 @@ export async function runScout(options, deps = {}) {
       "upgrade_scout.max_tool_chars": options.maxToolChars,
       "upgrade_scout.compare_mode": options.compare,
       "upgrade_scout.tag_fix": options.tagFix,
+      "upgrade_scout.revise": options.revise,
       "upgrade_scout.max_input_tokens": options.maxInputTokens,
     },
   }, async (span) => {
     try {
       result = await runAgent({ repo: options.repo, from: options.from, to: options.to }, {
-        model, tools, recorder, maxSteps: options.maxSteps, maxToolChars: options.maxToolChars, maxInputTokens: options.maxInputTokens,
+        model, tools, recorder, maxSteps: options.maxSteps, maxToolChars: options.maxToolChars, maxInputTokens: options.maxInputTokens, revise: options.revise,
       });
       span.set({ "upgrade_scout.stopped": result.stopped });
     } catch (error) {
@@ -92,5 +94,5 @@ export async function runScout(options, deps = {}) {
   const summary = `${result.stopped} in ${secs}s: ${result.modelCalls} model calls, ${result.toolCalls} tool calls, `
     + `${u.input_tokens} input + ${u.output_tokens} output tokens, list price $${u.cost.toFixed(4)} (paid: $0, free allocation), `
     + `${result.citedPrs.length} PRs cited (${result.unsupportedPrs.length} not found in tool results)`;
-  return { ok: result.stopped.startsWith("done"), note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citedPrs: result.citedPrs, unsupportedPrs: result.unsupportedPrs } };
+  return { ok: result.stopped.startsWith("done") || result.stopped.startsWith("fallback"), note: result.note, summary, recorder, result: { note: result.note, stopped: result.stopped, usage: u, modelCalls: result.modelCalls, toolCalls: result.toolCalls, citedPrs: result.citedPrs, unsupportedPrs: result.unsupportedPrs } };
 }

@@ -58,6 +58,47 @@ export function breakingSeen(messages) {
   return seen;
 }
 
+/**
+ * The breaking PRs the tools returned, with the commit line that names each one.
+ *
+ * :param messages: The conversation, with tool messages.
+ * :return: A Map of PR number -> one-line description ("" when only the number is known).
+ */
+export function breakingDetails(messages) {
+  const out = new Map();
+  for (const n of breakingSeen(messages)) out.set(n, "");
+  for (const m of messages) {
+    if (m.role !== "tool") continue;
+    let data;
+    try { data = JSON.parse(m.content); } catch { continue; }
+    for (const c of Array.isArray(data?.breaking) ? data.breaking : []) {
+      for (const n of c.prs || []) out.set(Number(n), String(c.message || "").slice(0, 120));
+    }
+  }
+  return out;
+}
+
+/** The ask that sends a note back when it leaves out breaking PRs the tools found. */
+export function reviseAsk(missing, details, max = 25) {
+  const lines = missing.slice(0, max).map((n) => `- #${n}${details.get(n) ? `: ${details.get(n)}` : ""}`);
+  return `Your note leaves out ${missing.length} pull requests that the tool results mark as breaking:\n${lines.join("\n")}\n`
+    + "Rewrite the whole note in the same format. Under \"What could break\", add one short bullet for each of them with its PR number, "
+    + "or group related ones in one bullet that names every PR. Do not call tools. Do not add PRs that are not in the tool results.";
+}
+
+/**
+ * A plain note built from the tool results alone, for when the model cannot answer.
+ *
+ * :return: Markdown text.
+ */
+export function fallbackNote({ repo, from, to }, details, why) {
+  const items = [...details.entries()];
+  const lines = items.length
+    ? items.map(([n, msg]) => `- ${msg || "Marked breaking in the release notes"} (#${n})`)
+    : ["- The tools found no change marked breaking. Read the release notes before you upgrade."];
+  return `## Upgrade ${repo} ${from} -> ${to}\n**Risk:** unknown. The model was not available (${why}), so this note lists the breaking changes the tools found, without analysis.\n### What could break\n${lines.join("\n")}\n### Sources\n- GitHub compare and release notes for ${from} -> ${to}`;
+}
+
 export function prsSeen(messages) {
   const seen = new Set();
   for (const m of messages) {
@@ -79,7 +120,7 @@ export function prsSeen(messages) {
  * :return: {note, steps, usage, toolCalls, modelCalls, stopped}.
  */
 export async function runAgent(input, deps) {
-  const { model, tools, recorder = null, maxSteps = 10, maxToolChars = 20000, maxTokens = 1024, maxInputTokens = 40000 } = deps;
+  const { model, tools, recorder = null, maxSteps = 10, maxToolChars = 20000, maxTokens = 1024, maxInputTokens = 40000, revise = true } = deps;
   const { repo, from, to } = input;
   const messages = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -114,7 +155,17 @@ export async function runAgent(input, deps) {
         await decisionSpan(recorder, "force_final", finalReason, { "upgrade_scout.input_tokens_so_far": totals.input_tokens, "upgrade_scout.step": step });
         messages.push({ role: "user", content: FINAL_ASK[finalReason], finalAsk: true });
       }
-      const reply = await chatSpan({ model, messages, maxTokens, recorder, step, totals, withTools: !finalReason });
+      let reply;
+      try {
+        reply = await chatSpan({ model, messages, maxTokens, recorder, step, totals, withTools: !finalReason });
+      } catch (error) {
+        if (error.name !== "ModelError") throw error;
+        modelCalls += 1;
+        await decisionSpan(recorder, "fallback_note", error.errorType || "model_error", { "upgrade_scout.step": step });
+        note = fallbackNote(input, breakingDetails(messages), error.errorType || "model error");
+        stopped = `fallback_${error.errorType || "model_error"}`;
+        break;
+      }
       modelCalls += 1;
       if (!reply.tool_calls?.length) {
         note = reply.content;
@@ -145,6 +196,26 @@ export async function runAgent(input, deps) {
         messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: text });
       }
     }
+    const details = breakingDetails(messages);
+    const citedFirst = citedPrs(note).filter((n) => details.has(n)).length;
+    let revised = false;
+    const missing = [...details.keys()].filter((n) => !citedPrs(note).includes(n));
+    if (revise && note && stopped.startsWith("done") && missing.length) {
+      await decisionSpan(recorder, "revise_note", "uncited_breaking", {
+        "upgrade_scout.missing_breaking_prs": missing.length,
+        "upgrade_scout.missing_breaking_pr_list": missing.map((n) => `#${n}`).join(", "),
+      });
+      messages.push({ role: "assistant", content: note });
+      messages.push({ role: "user", content: reviseAsk(missing, details) });
+      try {
+        const reply = await chatSpan({ model, messages, maxTokens: Math.max(maxTokens, 1536), recorder, step: maxSteps + 1, totals, withTools: false });
+        modelCalls += 1;
+        if (reply.content && !reply.tool_calls?.length) { note = reply.content; revised = true; }
+      } catch (error) {
+        if (error.name !== "ModelError") throw error;
+        modelCalls += 1; // keep the first note
+      }
+    }
     const cited = citedPrs(note);
     const seen = prsSeen(messages);
     const unsupported = cited.filter((n) => !seen.has(n));
@@ -154,6 +225,8 @@ export async function runAgent(input, deps) {
       "upgrade_scout.unsupported_prs": unsupported.length,
       "upgrade_scout.breaking_prs_seen": breaking.size,
       "upgrade_scout.breaking_prs_cited": cited.filter((n) => breaking.has(n)).length,
+      "upgrade_scout.breaking_prs_cited_first_draft": citedFirst,
+      "upgrade_scout.revised": revised,
       "upgrade_scout.unsupported_pr_list": unsupported.length ? unsupported.map((n) => `#${n}`).join(", ") : null,
       "gen_ai.usage.input_tokens": totals.input_tokens,
       "gen_ai.usage.output_tokens": totals.output_tokens,

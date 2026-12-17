@@ -113,3 +113,54 @@ test("helpers", () => {
   assert.deepEqual(citedPrs("x #1 y #1 z #22"), [1, 22]);
   assert.equal(normalArgs('{"b":2,"a":1}'), normalArgs('{ "a": 1, "b": 2 }'));
 });
+
+test("a note that leaves out a breaking PR is sent back once, and the span records it", async () => {
+  const { result, recorder, model } = await run([
+    { tool_calls: [["compare_versions", { repo: REPO, base: "v1.0.0", head: "v2.0.0" }]] },
+    { content: "## Upgrade\n- Some fix (#10)" },
+    { content: "## Upgrade\n- Old API removed (#11)\n- Some fix (#10)" },
+  ]);
+  assert.equal(result.stopped, "done");
+  assert.deepEqual(result.citedPrs, [11, 10]);
+  const ask = model.sent[2].messages.at(-1).content;
+  assert.match(ask, /#11: feat!: remove old api/);
+  assert.deepEqual(model.sent[2].tools, [], "the revision call offers no tools");
+  const [decision] = recorder.byOp("upgrade_scout.budget");
+  assert.equal(decision.attributes["upgrade_scout.decision"], "revise_note");
+  assert.equal(decision.attributes["upgrade_scout.missing_breaking_pr_list"], "#11");
+  const [root] = recorder.roots;
+  assert.equal(root.attributes["upgrade_scout.breaking_prs_cited_first_draft"], 0);
+  assert.equal(root.attributes["upgrade_scout.breaking_prs_cited"], 1);
+  assert.equal(root.attributes["upgrade_scout.revised"], true);
+});
+
+test("revise: false keeps the first note", async () => {
+  const { result, model } = await run([
+    { tool_calls: [["compare_versions", { repo: REPO, base: "v1.0.0", head: "v2.0.0" }]] },
+    { content: "## Upgrade\n- Some fix (#10)" },
+  ], routes(), { revise: false });
+  assert.equal(model.sent.length, 2);
+  assert.deepEqual(result.citedPrs, [10]);
+});
+
+test("when the model is gone, the agent writes a plain note from the tool results", async () => {
+  const { ModelError } = await import("../src/model.js");
+  const recorder = new Recorder();
+  const tools = makeTools(githubClient({ fetchImpl: fakeGitHub(routes()) }));
+  let i = 0;
+  const model = {
+    model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", provider: "cloudflare_workers_ai",
+    async chat() {
+      i += 1;
+      if (i === 1) return { model: this.model, content: "", tool_calls: [{ id: "c1", name: "compare_versions", arguments: JSON.stringify({ repo: REPO, base: "v1.0.0", head: "v2.0.0" }) }], finish_reason: "tool_calls", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+      throw new ModelError("Today's free model allowance is used up.", "daily_cap", 429);
+    },
+  };
+  const result = await runAgent({ repo: REPO, from: "v1.0.0", to: "v2.0.0" }, { model, tools, recorder });
+  assert.equal(result.stopped, "fallback_daily_cap");
+  assert.match(result.note, /feat!: remove old api \(#11\)/);
+  assert.match(result.note, /model was not available \(daily_cap\)/);
+  const decisions = recorder.byOp("upgrade_scout.budget").map((d) => d.attributes["upgrade_scout.decision"]);
+  assert.deepEqual(decisions, ["fallback_note"]);
+  assert.equal(recorder.byOp("gen_ai.chat").at(-1).status, "error");
+});
