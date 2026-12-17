@@ -37,6 +37,12 @@ export function toolText(result, maxChars) {
   return { text: `${full.slice(0, maxChars)}... [clipped: ${full.length - maxChars} more chars]`, chars: full.length, clipped: true };
 }
 
+/** The note's "What could break" section, where a risky PR must be explained, not only listed. */
+export function breakSection(note) {
+  const m = String(note || "").match(/###\s*What could break\s*\n([\s\S]*?)(?=\n###|$)/i);
+  return m ? m[1] : "";
+}
+
 /** The PR numbers a note cites, like #1234. */
 export function citedPrs(note) {
   return [...new Set([...String(note || "").matchAll(/#(\d{1,6})\b/g)].map((m) => Number(m[1])))];
@@ -81,7 +87,7 @@ export function breakingDetails(messages) {
 /** The ask that sends a note back when it leaves out breaking PRs the tools found. */
 export function reviseAsk(missing, details, max = 25) {
   const lines = missing.slice(0, max).map((n) => `- #${n}${details.get(n) ? `: ${details.get(n)}` : ""}`);
-  return `Your note leaves out ${missing.length} pull requests that the tool results mark as breaking:\n${lines.join("\n")}\n`
+  return `Your "What could break" section leaves out ${missing.length} pull requests that the tool results mark as breaking:\n${lines.join("\n")}\n`
     + "Rewrite the whole note in the same format. Under \"What could break\", add one short bullet for each of them with its PR number, "
     + "or group related ones in one bullet that names every PR. Do not call tools. Do not add PRs that are not in the tool results.";
 }
@@ -197,9 +203,9 @@ export async function runAgent(input, deps) {
       }
     }
     const details = breakingDetails(messages);
-    const citedFirst = citedPrs(note).filter((n) => details.has(n)).length;
+    const explainedFirst = citedPrs(breakSection(note)).filter((n) => details.has(n)).length;
     let revised = false;
-    const missing = [...details.keys()].filter((n) => !citedPrs(note).includes(n));
+    const missing = [...details.keys()].filter((n) => !citedPrs(breakSection(note)).includes(n));
     if (revise && note && stopped.startsWith("done") && missing.length) {
       await decisionSpan(recorder, "revise_note", "uncited_breaking", {
         "upgrade_scout.missing_breaking_prs": missing.length,
@@ -225,7 +231,8 @@ export async function runAgent(input, deps) {
       "upgrade_scout.unsupported_prs": unsupported.length,
       "upgrade_scout.breaking_prs_seen": breaking.size,
       "upgrade_scout.breaking_prs_cited": cited.filter((n) => breaking.has(n)).length,
-      "upgrade_scout.breaking_prs_cited_first_draft": citedFirst,
+      "upgrade_scout.breaking_prs_explained": citedPrs(breakSection(note)).filter((n) => breaking.has(n)).length,
+      "upgrade_scout.breaking_prs_explained_first_draft": explainedFirst,
       "upgrade_scout.revised": revised,
       "upgrade_scout.unsupported_pr_list": unsupported.length ? unsupported.map((n) => `#${n}`).join(", ") : null,
       "gen_ai.usage.input_tokens": totals.input_tokens,

@@ -27,7 +27,7 @@ test("a full run records the agent, chat and tool spans with tokens and cost", a
     { tool_calls: [["list_releases", { repo: REPO }]], input: 1000, output: 20 },
     { tool_calls: [["compare_versions", { repo: REPO, base: "v1.0.0", head: "v2.0.0" }]], input: 2000, output: 30 },
     { tool_calls: [["get_pull_request", { repo: REPO, number: 11 }]], input: 3000, output: 25 },
-    { content: "## Upgrade\n- Old API removed (#11)\n- See also #999", input: 4000, output: 300 },
+    { content: "## Upgrade\n### What could break\n- Old API removed (#11)\n- See also #999", input: 4000, output: 300 },
   ]);
   assert.equal(result.stopped, "done");
   assert.deepEqual(result.usage.input_tokens, 10000);
@@ -117,11 +117,12 @@ test("helpers", () => {
 test("a note that leaves out a breaking PR is sent back once, and the span records it", async () => {
   const { result, recorder, model } = await run([
     { tool_calls: [["compare_versions", { repo: REPO, base: "v1.0.0", head: "v2.0.0" }]] },
-    { content: "## Upgrade\n- Some fix (#10)" },
-    { content: "## Upgrade\n- Old API removed (#11)\n- Some fix (#10)" },
+    { content: "## Upgrade\n### What could break\n- Some fix (#10)\n### Sources\n- #11" },
+    { content: "## Upgrade\n### What could break\n- Old API removed (#11)\n- Some fix (#10)" },
   ]);
   assert.equal(result.stopped, "done");
   assert.deepEqual(result.citedPrs, [11, 10]);
+  assert.match(model.sent[2].messages.at(-1).content, /What could break/);
   const ask = model.sent[2].messages.at(-1).content;
   assert.match(ask, /#11: feat!: remove old api/);
   assert.deepEqual(model.sent[2].tools, [], "the revision call offers no tools");
@@ -129,7 +130,8 @@ test("a note that leaves out a breaking PR is sent back once, and the span recor
   assert.equal(decision.attributes["upgrade_scout.decision"], "revise_note");
   assert.equal(decision.attributes["upgrade_scout.missing_breaking_pr_list"], "#11");
   const [root] = recorder.roots;
-  assert.equal(root.attributes["upgrade_scout.breaking_prs_cited_first_draft"], 0);
+  assert.equal(root.attributes["upgrade_scout.breaking_prs_explained_first_draft"], 0);
+  assert.equal(root.attributes["upgrade_scout.breaking_prs_explained"], 1);
   assert.equal(root.attributes["upgrade_scout.breaking_prs_cited"], 1);
   assert.equal(root.attributes["upgrade_scout.revised"], true);
 });
